@@ -18,7 +18,9 @@ if HERE not in sys.path:  # с ключом -I Python сам не ищет ря�
     sys.path.append(HERE)
 from desktop import Desktop
 
+VERSION = "1.1"
 DESKTOP = "Звук рабочего стола"
+DEFAULT = "Микрофон по умолчанию"
 SETTINGS = os.path.join(HERE, "mic.json")
 RATE = 48000
 CHUNK = 480  # 10 мс
@@ -57,6 +59,11 @@ kernel32.CreateEventW.restype = H
 kernel32.CreateEventW.argtypes = [C.c_void_p, W.BOOL, W.BOOL, W.LPCWSTR]
 kernel32.WaitForSingleObject.argtypes = [H, W.DWORD]
 kernel32.CloseHandle.argtypes = [H]
+kernel32.CreateToolhelp32Snapshot.restype = H
+kernel32.CreateToolhelp32Snapshot.argtypes = [W.DWORD, W.DWORD]
+kernel32.OpenProcess.restype = H
+kernel32.OpenProcess.argtypes = [W.DWORD, W.BOOL, W.DWORD]
+kernel32.QueryFullProcessImageNameW.argtypes = [H, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD)]
 
 
 def devices():
@@ -64,7 +71,11 @@ def devices():
     for i in range(winmm.waveInGetNumDevs()):
         caps = WAVEINCAPS()
         if winmm.waveInGetDevCapsW(i, C.byref(caps), C.sizeof(caps)) == 0:
-            out.append(caps.szPname)
+            # имена обрезаются до 31 знака: у звуковых карт входы могут совпасть
+            name, n = caps.szPname, 2
+            while name in out:
+                name, n = f"{caps.szPname} #{n}", n + 1
+            out.append(name)
     return out
 
 
@@ -216,7 +227,50 @@ class Analyzer:
 
 
 # ---------------------------------------------------------------- игра, OBS, запись
-def find_gmod():
+class PROCESSENTRY32W(C.Structure):
+    _fields_ = [("dwSize", W.DWORD), ("cntUsage", W.DWORD), ("th32ProcessID", W.DWORD),
+                ("th32DefaultHeapID", C.c_size_t), ("th32ModuleID", W.DWORD), ("cntThreads", W.DWORD),
+                ("th32ParentProcessID", W.DWORD), ("pcPriClassBase", W.LONG), ("dwFlags", W.DWORD),
+                ("szExeFile", W.WCHAR * 260)]
+
+
+kernel32.Process32FirstW.argtypes = kernel32.Process32NextW.argtypes = [H, C.POINTER(PROCESSENTRY32W)]
+
+
+def game_folder(exe):
+    """Папка garrysmod рядом с exe игры (корень, bin или bin\\win64)."""
+    path = os.path.dirname(exe)
+    for _ in range(3):
+        folder = os.path.join(path, "garrysmod")
+        if os.path.isfile(os.path.join(folder, "gameinfo.txt")):
+            return folder
+        path = os.path.dirname(path)
+    return None
+
+
+def running_games():
+    """Папки запущенных GMod: так находится любая установка, где бы ни стояла."""
+    out = []
+    snap = kernel32.CreateToolhelp32Snapshot(2, 0)
+    entry = PROCESSENTRY32W()
+    entry.dwSize = C.sizeof(entry)
+    ok = kernel32.Process32FirstW(snap, C.byref(entry))
+    while ok:
+        if entry.szExeFile.lower() in ("gmod.exe", "gmod_win64.exe", "hl2.exe"):
+            process = kernel32.OpenProcess(0x1000, False, entry.th32ProcessID)
+            if process:
+                buf, size = C.create_unicode_buffer(1024), W.DWORD(1024)
+                if kernel32.QueryFullProcessImageNameW(process, 0, buf, C.byref(size)):
+                    folder = game_folder(buf.value)
+                    if folder and folder not in out:
+                        out.append(folder)
+                kernel32.CloseHandle(process)
+        ok = kernel32.Process32NextW(snap, C.byref(entry))
+    kernel32.CloseHandle(snap)
+    return out
+
+
+def library_games():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
             steam = winreg.QueryValueEx(key, "SteamPath")[0]
@@ -228,11 +282,8 @@ def find_gmod():
             libs += [p.replace("\\\\", "\\") for p in re.findall(r'"path"\s+"([^"]+)"', fh.read())]
     except OSError:
         pass
-    for lib in libs:
-        path = os.path.join(lib, "steamapps", "common", "GarrysMod", "garrysmod")
-        if os.path.isdir(path):
-            return path
-    return None
+    games = [os.path.join(lib, "steamapps", "common", "GarrysMod", "garrysmod") for lib in libs]
+    return [g for g in games if os.path.isdir(g)]
 
 
 OBS_KEYS = {"BRACKETLEFT": 0xDB, "BRACKETRIGHT": 0xDD, "SEMICOLON": 0xBA, "APOSTROPHE": 0xDE, "COMMA": 0xBC,
@@ -297,24 +348,41 @@ def pressed(binds):
 
 
 class Link:
-    """Строка фиксированной длины, переписывается на месте: игра не увидит половину файла."""
+    """Пишет во все найденные GMod. Строка фиксированной длины переписывается на месте:
+    игра не увидит половину файла."""
 
-    def __init__(self, gmod):
-        folder = os.path.join(gmod, "data", "mimika")
-        os.makedirs(folder, exist_ok=True)
-        self.folder = folder
-        self.fh = open(os.path.join(folder, "mic.txt"), "wb", buffering=0)
+    def __init__(self):
+        self.files = {}  # data\\mimika каждой игры -> открытый mic.txt
+        self.running, self.error = [], None
         self.seq = int(time.time()) % 10_000_000
+        self.scan()
+
+    def scan(self):
+        running, error = running_games(), None
+        for game in running + library_games():
+            folder = os.path.normcase(os.path.abspath(os.path.join(game, "data", "mimika")))
+            if folder in self.files:
+                continue
+            try:
+                os.makedirs(folder, exist_ok=True)
+                self.files[folder] = open(os.path.join(folder, "mic.txt"), "wb", buffering=0)
+            except OSError:
+                if game in running:
+                    error = "Нет доступа: " + folder
+        self.running, self.error = running, error
 
     def send(self, v, rec):
         self.seq = (self.seq + 1) % 100_000_000
         values = " ".join(f"{round(v[k] * 255):03d}" for k in ("loud", "A", "O", "U", "I", "E", "S"))
-        self.fh.seek(0)
-        self.fh.write(f"IF {self.seq:08d} {values} {int(rec)} {self.seq:08d}\n".encode())
+        line = f"IF {self.seq:08d} {values} {int(rec)} {self.seq:08d}\n".encode()
+        for fh in list(self.files.values()):
+            fh.seek(0)
+            fh.write(line)
 
     def close(self):
         self.send(dict.fromkeys(("loud", "A", "O", "U", "I", "E", "S"), 0), False)
-        self.fh.close()
+        for fh in self.files.values():
+            fh.close()
 
 
 class Recorder:
@@ -359,16 +427,23 @@ class Engine(threading.Thread):
         self.alive = True
         self.reopen = False
         self.remote = False  # оператору включать запись можно только после галочки
-        self.order_file = os.path.join(link.folder, "rec.txt")
-        self.order = self.read_order()  # то, что лежало до запуска, не выполняем
+        self.orders = {}
+        self.new_order()
 
-    def read_order(self):
-        """Приказ оператора, который игра положила в rec.txt: «номер 1» начать, «номер 0» стоп."""
-        try:
-            with open(self.order_file, encoding="ascii") as fh:
-                return fh.read().strip()
-        except (OSError, ValueError):
-            return ""
+    def new_order(self):
+        """Свежий приказ оператора из rec.txt: «номер 1» начать, «номер 0» стоп.
+        Что лежало там до запуска, не выполняем."""
+        found = None
+        for folder in list(self.link.files):
+            try:
+                with open(os.path.join(folder, "rec.txt"), encoding="ascii") as fh:
+                    text = fh.read().strip()
+            except (OSError, ValueError):
+                text = ""
+            if text and folder in self.orders and text != self.orders[folder]:
+                found = text
+            self.orders[folder] = text
+        return found
 
     def record(self, on):
         if on:
@@ -379,8 +454,11 @@ class Engine(threading.Thread):
     def run(self):
         mic = None
         held = [False, False]
-        last = checked = time.time()
+        last = checked = scanned = time.time()
         while self.alive:
+            if time.time() - scanned > 2:
+                scanned = time.time()
+                self.link.scan()
             try:
                 if mic is None or self.reopen:
                     if mic:
@@ -405,11 +483,9 @@ class Engine(threading.Thread):
                     held[i] = now
                 if time.time() - checked > 0.05:
                     checked = time.time()
-                    order = self.read_order()
-                    if order and order != self.order:
-                        self.order = order
-                        if self.remote:
-                            self.record(order.endswith(" 1"))
+                    order = self.new_order()
+                    if order and self.remote:
+                        self.record(order.endswith(" 1"))
             except OSError as e:
                 self.error = str(e)
                 if mic:
@@ -449,13 +525,16 @@ def gui(engine, settings):
 
     bg, fg, dim = "#16181d", "#e8e8e8", "#7c828d"
     root = tk.Tk()
-    root.title("Мимика: микрофон")
+    root.title(f"Мимика: микрофон {VERSION}")
     root.configure(bg=bg, padx=14, pady=12)
     root.resizable(False, False)
 
-    names = devices() + [DESKTOP]
-    box = ttk.Combobox(root, values=names, state="readonly", width=38)
-    box.set(engine.device if engine.device in names else (names[0] if names else ""))
+    def sources():
+        return [DEFAULT, *devices(), DESKTOP]
+
+    box = ttk.Combobox(root, state="readonly", width=38, postcommand=lambda: box.config(values=sources()))
+    box.config(values=sources())
+    box.set(engine.device if engine.device in sources() else DEFAULT)
     box.grid(row=0, column=0, columnspan=2, sticky="we")
 
     def pick(_=None):
@@ -495,6 +574,8 @@ def gui(engine, settings):
     status = tk.Label(root, bg=bg, fg=dim, font=("Segoe UI", 11), anchor="w", justify="left", wraplength=320)
     status.grid(row=5, column=0, columnspan=2, sticky="we", pady=(8, 0))
     idle = f"{key_name(engine.obs['start'])} запись   {key_name(engine.obs['stop'])} стоп"
+    game = tk.Label(root, bg=bg, fg=dim, anchor="w", justify="left", wraplength=320)
+    game.grid(row=6, column=0, columnspan=2, sticky="we", pady=(6, 0))
     letters = {"A": "А", "O": "О", "U": "У", "I": "И", "E": "Э", "S": "С"}
 
     def x(db):
@@ -514,6 +595,13 @@ def gui(engine, settings):
             status.config(text=f"{os.path.basename(engine.rec.path)}\n{idle}", fg=dim)
         else:
             status.config(text=idle, fg=dim)
+        link = engine.link
+        if link.error:
+            game.config(text=link.error, fg="#ff5c5c")
+        elif link.running:
+            game.config(text="● " + os.path.dirname(link.running[0]), fg="#4ccb6b")
+        else:
+            game.config(text="GMod не запущен", fg=dim)
         root.after(33, tick)
 
     tick()
@@ -527,6 +615,8 @@ def play(path, link, seconds):
         data = wav.readframes(wav.getnframes())
     an, step, start, i = Analyzer(), CHUNK * 2, time.time(), 0
     while time.time() - start < seconds:
+        if i % 200 == 199:
+            link.scan()
         offset = i * step % (len(data) - step)
         link.send(an.feed(data[offset:offset + step]), False)
         i += 1
@@ -554,10 +644,7 @@ def main():
     kernel32.CreateMutexW(None, False, "MimikaMic")
     if C.get_last_error() == 183:
         raise RuntimeError("Уже запущено")
-    gmod = find_gmod()
-    if not gmod:
-        raise RuntimeError("Не нашёл Garry's Mod в библиотеках Steam")
-    link = Link(gmod)
+    link = Link()
     if args.play:
         play(args.play, link, args.seconds)
         link.close()
