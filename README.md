@@ -2,7 +2,7 @@
 
 Живое лицо в Garry's Mod для съёмок: рот двигается от микрофона без голосового чата, перс моргает, смотрит глазами, эмоции висят на кнопках. Сделано под [Rjuman](https://steamcommunity.com/sharedfiles/filedetails/?id=3852171661).
 
-**[Скачать программу микрофона](../../releases/latest/download/Mimika-mic.zip)** (Windows, ничего ставить не надо).
+**[Аддон в мастерской Steam](https://steamcommunity.com/sharedfiles/filedetails/?id=3852632041)** · **[Скачать программу микрофона](../../releases/latest/download/Mimika-mic.zip)** (Windows, ничего ставить не надо).
 
 ![](workshop/2_emotions.jpg)
 
