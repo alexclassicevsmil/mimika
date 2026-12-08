@@ -58,7 +58,7 @@ local function guess( ent )
 	local p = { name = "Авто", mouth = {}, blink = {}, brows = {}, emotions = {} }
 
 	p.mouth.A = set( has, { { { "a", "あ", "vrc.v_aa", "mth_a", "aa", "jawopen", "mouth_a" }, 1 } } )
-		or set( has, join( jaw, both( "part", 0.4 ) ) )
+		or set( has, join( jaw, both( "part", 0.6 ), both( "mouth_drop", 1 ) ) )
 	p.mouth.O = set( has, { { { "o", "お", "vrc.v_oh", "mth_o", "oh", "mouthfunnel", "mouth_o" }, 1 } } )
 		or set( has, join( { { { "jaw_drop" }, 0.6 } }, both( "funneler", 1 ) ) )
 	p.mouth.U = set( has, { { { "u", "う", "vrc.v_ou", "mth_u", "ou", "mouthpucker", "mouth_u" }, 1 } } )
@@ -66,7 +66,7 @@ local function guess( ent )
 	p.mouth.I = set( has, { { { "i", "い", "vrc.v_ih", "mth_i", "ih", "mouthstretchleft", "mouth_i" }, 1 } } )
 		or set( has, join( { { { "jaw_drop" }, 0.25 } }, both( "part", 1 ), both( "stretcher", 0.6 ) ) )
 	p.mouth.E = set( has, { { { "e", "え", "vrc.v_e", "mth_e", "ee", "mouth_e" }, 1 } } )
-		or set( has, join( { { { "jaw_drop" }, 0.5 } }, both( "stretcher", 0.6 ) ) )
+		or set( has, join( { { { "jaw_drop" }, 0.7 } }, both( "stretcher", 0.6 ), both( "mouth_drop", 0.6 ) ) )
 
 	p.blink.L = set( has, { { { "left_lid_closer", "eyeblinkleft", "eye_blink_l", "blink_l", "ウィンク", "blink", "まばたき" }, 1 } } )
 	p.blink.R = set( has, { { { "right_lid_closer", "eyeblinkright", "eye_blink_r", "blink_r", "ウィンク右", "blink", "まばたき" }, 1 } } )

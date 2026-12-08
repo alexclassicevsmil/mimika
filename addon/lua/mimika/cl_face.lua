@@ -1,6 +1,8 @@
 -- Морфы рта и эмоций, моргание, брови, взгляд
 local cvEnable = CreateClientConVar( "mimika_enable", "1", true, false )
 local cvPower = CreateClientConVar( "mimika_mouth", "1", true, false )
+-- модели без готового профиля (Джимен и прочие) открывают рот слабее, у них свой размах
+local cvOther = CreateClientConVar( "mimika_mouth_other", "2.5", true, false )
 
 local EYE_YAW, EYE_PITCH = 26, 17
 local EMOTIGUY_HOOK = "EmotiguyFace"
@@ -164,9 +166,9 @@ local function compute( ent, st )
 	local open = voice and voice.loud or 0
 	local target = {}
 
-	local function add( flex, k )
+	local function add( flex, k, limit )
 		for name, w in pairs( flex or {} ) do
-			if st.ids[ name ] then target[ name ] = math.min( 1, ( target[ name ] or 0 ) + w * k ) end
+			if st.ids[ name ] then target[ name ] = math.min( limit or 1, ( target[ name ] or 0 ) + w * k ) end
 		end
 	end
 
@@ -176,15 +178,17 @@ local function compute( ent, st )
 		-- квадрат долей: одна форма рта главная, а не каша из пяти
 		local sum = 0
 		for _, k in ipairs( { "A", "O", "U", "I", "E" } ) do sum = sum + voice[ k ] ^ 2 end
-		local power = cvPower:GetFloat() * ( 0.25 + 0.75 * open )
+		-- размах больше 1 тянет морфы дальше их нормы
+		local mult = ( profile.bodygroup and cvPower or cvOther ):GetFloat()
+		local power, limit = mult * ( 0.25 + 0.75 * open ), math.max( 1, mult )
 		if sum > 0 then
 			local share = 1 - voice.S
 			for _, k in ipairs( { "A", "O", "U", "I", "E" } ) do
-				add( profile.mouth[ k ], voice[ k ] ^ 2 / sum * share * power )
+				add( profile.mouth[ k ], voice[ k ] ^ 2 / sum * share * power, limit )
 			end
 		end
-		add( profile.mouth.S, voice.S * power )
-		add( profile.mouth.yell, math.Clamp( ( open - 0.93 ) * 14, 0, 1 ) )
+		add( profile.mouth.S, voice.S * power, limit )
+		add( profile.mouth.yell, math.Clamp( ( open - 0.93 ) * 14, 0, 1 ), limit )
 	end
 
 	-- брови: подскакивают на ударных слогах и чуть живут в тишине

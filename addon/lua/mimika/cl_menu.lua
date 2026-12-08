@@ -107,7 +107,8 @@ local function settingsTab( sheet )
 	panel:SetName( "" )
 	panel:CheckBox( "Живое лицо", "mimika_enable" )
 	panel:CheckBox( "Скрывать имена игроков", "mimika_hidenames" )
-	panel:NumSlider( "Размах рта", "mimika_mouth", 0.3, 1.5, 2 )
+	panel:NumSlider( "Рот: Ржумен", "mimika_mouth", 0.3, 3, 2 )
+	panel:NumSlider( "Рот: другие модели", "mimika_mouth_other", 0.5, 8, 2 )
 
 	local gaze = panel:ComboBox( "Взгляд" )
 	local names = { [ 0 ] = "Сам", "В камеру", "Куда целюсь" }
